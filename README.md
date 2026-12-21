@@ -17,21 +17,68 @@ FastAPI API (apps/api/app/)
    └── Evals & Traces (packages/evals/, packages/core/observability.py): 4-config harness + p50/p95 & cost metrics
 ```
 
-## Quickstart (Local, Zero AWS)
+## Quickstart (Fresh Machine, Zero AWS)
 
-1. Configure `apps/.env` (see [apps/.env.example](apps/.env.example)).
-2. Start the FastAPI server and built-in console (auto-seeds [data/sample_docs](data/sample_docs)):
-   ```powershell
-   .\apps\api\.venv\Scripts\uvicorn.exe apps.api.app.main:app --reload
-   ```
-3. Open `http://127.0.0.1:8000` (or Swagger UI at `http://127.0.0.1:8000/docs`).
+**Prerequisites:** Python 3.10+ (`uv` optional, standard `pip` works too).
+
+### 1. Install Dependencies
+
+**Option A — Using `uv` (recommended):**
+```bash
+uv sync
+```
+
+**Option B — Using standard `pip`:**
+```powershell
+# Windows PowerShell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
+```bash
+# macOS / Linux
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
+
+### 2. Configure Environment (`.env`)
+Copy [apps/.env.example](apps/.env.example) to `.env` (or `apps/.env`):
+- **With a Gemini API key (live LLM + embeddings):**
+  ```env
+  LLM_PROVIDER=gemini
+  GEMINI_API_KEY=your_gemini_api_key_here
+  GEMINI_MODEL_ID=gemini-3.5-flash-lite
+  GEMINI_STRONG_MODEL_ID=gemini-3.5-flash-lite
+  ```
+- **Without any API key (offline demo mode):**
+  ```env
+  LLM_PROVIDER=mock
+  ```
+
+### 3. Run the Server & Web Console
+From the repository root:
+```bash
+# With uv:
+uv run uvicorn apps.api.app.main:app --reload
+
+# Or with activated venv:
+uvicorn apps.api.app.main:app --reload
+```
+Open `http://127.0.0.1:8000` for the web console (auto-seeds [data/sample_docs](data/sample_docs)) or `http://127.0.0.1:8000/docs` for Swagger UI.
 
 ## Lint, Tests & Evaluation Harness
 
-```powershell
-.\apps\api\.venv\Scripts\ruff.exe check .
-.\apps\api\.venv\Scripts\pytest.exe -v
-.\apps\api\.venv\Scripts\python.exe -m packages.evals.runner
+```bash
+# With uv:
+uv run ruff check .
+uv run pytest -v
+uv run python -m packages.evals.runner
+
+# Or with activated venv:
+ruff check .
+pytest -v
+python -m packages.evals.runner
 ```
 
 ## Measured Offline Benchmark (`MockLLMProvider` + 10 RAG cases + 4 Agent scenarios)
@@ -51,6 +98,8 @@ FastAPI API (apps/api/app/)
 - **Heuristic Guardrails:** Pattern-based prompt-injection filters reduce surface risk, while real safety rests on SQL `tenant_id` enforcement, SQLite read-only authorizers, AST math parsing, and Pydantic schemas.
 
 ## Reference Docs
+- [Project Flowchart](docs/flowchart.md)
 - [Architecture Decision Records](docs/ADRs.md)
 - [Interview Prep & Demo Script](docs/interview-prep.md)
+- [Complete Interview Question Bank](docs/interview-question-bank.md)
 - [Reference AWS Terraform IaC](infra/terraform/main.tf)
