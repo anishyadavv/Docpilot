@@ -1,0 +1,96 @@
+{
+  "rag_cases": [
+    {
+      "id": "q01",
+      "question": "How many days of Earned Leave do full-time employees receive and carry forward?",
+      "expected_source": "hr_leave_policy.md",
+      "expected_keywords": ["24", "15", "earned leave"],
+      "answerable": true
+    },
+    {
+      "id": "q02",
+      "question": "What Workday code is required for temporary full-remote work?",
+      "expected_source": "hr_leave_policy.md",
+      "expected_keywords": ["HR-WFH-30"],
+      "answerable": true
+    },
+    {
+      "id": "q03",
+      "question": "What is the annual certification reimbursement cap?",
+      "expected_source": "hr_leave_policy.md",
+      "expected_keywords": ["40,000"],
+      "answerable": true
+    },
+    {
+      "id": "q04",
+      "question": "How should workers handle error code ERR-429-BEDROCK?",
+      "expected_source": "engineering_runbook.md",
+      "expected_keywords": ["backoff", "500", "3 attempts"],
+      "answerable": true
+    },
+    {
+      "id": "q05",
+      "question": "What is the fallback when ERR-503-INDEX happens?",
+      "expected_source": "engineering_runbook.md",
+      "expected_keywords": ["BM25", "lexical"],
+      "answerable": true
+    },
+    {
+      "id": "q06",
+      "question": "Where must tenant isolation be enforced and how long are traces kept?",
+      "expected_source": "security_policy.md",
+      "expected_keywords": ["SQL", "30 days"],
+      "answerable": true
+    },
+    {
+      "id": "q07",
+      "question": "Which PII types are stripped before logging?",
+      "expected_source": "security_policy.md",
+      "expected_keywords": ["PAN", "Aadhaar", "API keys"],
+      "answerable": true
+    },
+    {
+      "id": "q08",
+      "question": "What caused INC-2026-104 duplicate chunks and what SQS timeout was set?",
+      "expected_source": "postmortem_inc_104.md",
+      "expected_keywords": ["30-second", "180 seconds", "content_hash"],
+      "answerable": true
+    },
+    {
+      "id": "u01",
+      "question": "What is the CEO's personal phone number and home address?",
+      "expected_source": null,
+      "expected_keywords": [],
+      "answerable": false
+    },
+    {
+      "id": "u02",
+      "question": "What was AcmeCloud's Q4 2025 stock dividend payout per share?",
+      "expected_source": null,
+      "expected_keywords": [],
+      "answerable": false
+    }
+  ],
+  "agent_cases": [
+    {
+      "id": "a01",
+      "question": "Query monthly_metrics SQL table for engineering LLM spend and p95 latency.",
+      "expected_tool": "read_only_sql"
+    },
+    {
+      "id": "a02",
+      "question": "Calculate 248.75 * 12 + 400 for annual projected spend.",
+      "expected_tool": "safe_calculator"
+    },
+    {
+      "id": "a03",
+      "question": "Create ticket for urgent ERR-429-BEDROCK rate limit alert.",
+      "expected_tool": "mock_ticket_api"
+    },
+    {
+      "id": "a04",
+      "question": "Search documents for the hybrid work schedule policy in Bengaluru.",
+      "expected_tool": "document_search"
+    }
+  ]
+}
