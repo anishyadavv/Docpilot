@@ -20,4 +20,4 @@ jobs:
       - name: Run unit and integration tests
         run: uv run pytest -v
       - name: Run 4-configuration smoke evaluation
-        run: uv run python -m packages.evals.runner
+        run: uv run python -m packages.evals.runner --mock

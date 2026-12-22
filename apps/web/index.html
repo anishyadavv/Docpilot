@@ -208,7 +208,7 @@
       ).join('');
       document.getElementById('evalBox').innerHTML =
         `<table><tr><th>Config</th><th>R@5</th><th>MRR</th><th>Faith</th><th>Refusal</th></tr>${rows}</table>` +
-        `<div style="margin-top:6px;">Agent Tool Accuracy: <b>${(data.agent.tool_selection_accuracy * 100).toFixed(1)}%</b></div>`;
+        `<div style="margin-top:6px;">Provider: <b>${data.provider || 'unknown'}</b> | Agent Tool Accuracy: <b>${(data.agent.tool_selection_accuracy * 100).toFixed(1)}%</b></div>`;
     }
   </script>
 </body>

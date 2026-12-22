@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
+from apps.api.app.config import get_settings
 from packages.agents.graph import DocPilotAgent
 from packages.agents.mcp_server import DocPilotMCPServer
 from packages.agents.tools import ToolBox
-from packages.core.llm import LLMProvider, MockLLMProvider
+from packages.core.llm import GeminiProvider, LLMProvider, MockLLMProvider
 from packages.evals.metrics import (
     answer_relevance,
     lexical_faithfulness,
@@ -45,6 +47,17 @@ class ConfigEvalResult:
     avg_latency_ms: float
 
 
+def _default_eval_provider() -> LLMProvider:
+    settings = get_settings()
+    if settings.llm_provider == "gemini" and settings.gemini_api_key:
+        return GeminiProvider(
+            api_key=settings.gemini_api_key,
+            fast_model=settings.gemini_model_id,
+            strong_model=settings.gemini_strong_model_id,
+        )
+    return MockLLMProvider()
+
+
 def run_eval_suite(
     *,
     llm: LLMProvider | None = None,
@@ -52,7 +65,7 @@ def run_eval_suite(
     golden_set_path: Path = DEFAULT_GOLDEN_SET,
 ) -> dict[str, Any]:
     """Benchmark 4 retrieval configurations against the hand-written golden set."""
-    provider = llm or MockLLMProvider()
+    provider = llm or _default_eval_provider()
     golden = json.loads(golden_set_path.read_text(encoding="utf-8"))
     rag_cases = golden["rag_cases"]
     agent_cases = golden.get("agent_cases", [])
@@ -163,6 +176,7 @@ def run_eval_suite(
         4,
     )
     return {
+        "provider": type(provider).__name__,
         "configs": [asdict(r) for r in results],
         "agent": {
             "tool_selection_accuracy": tool_acc,
@@ -193,6 +207,8 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"{c['faithfulness']:.3f} | {c['answer_relevance']:.3f} | "
             f"{c['refusal_accuracy']:.3f} | {c['avg_latency_ms']:.2f} |"
         )
+    if "provider" in report:
+        lines.insert(1, f"Provider: `{report['provider']}`")
     if "agent" in report:
         acc = report["agent"]["tool_selection_accuracy"]
         lines.extend(["", f"**Agent Tool-Selection Accuracy:** {acc:.1%}"])
@@ -204,4 +220,8 @@ def _mean(vals: list[float]) -> float:
 
 
 if __name__ == "__main__":
-    print(format_markdown_report(run_eval_suite()))
+    parser = argparse.ArgumentParser(description="Run DocPilot 4-config & agent evaluation.")
+    parser.add_argument("--mock", action="store_true", help="Force offline MockLLMProvider")
+    cli_args = parser.parse_args()
+    chosen = MockLLMProvider() if cli_args.mock else None
+    print(format_markdown_report(run_eval_suite(llm=chosen)))

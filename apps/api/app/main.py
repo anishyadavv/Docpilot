@@ -224,7 +224,7 @@ def get_metrics(
 
 @app.post("/v1/evals/run")
 def trigger_evals(
-    use_live_llm: bool = False,
+    use_live_llm: bool = True,
     container: ServiceContainer = Depends(get_container),
 ) -> dict:
     llm = container.llm if use_live_llm else MockLLMProvider()
