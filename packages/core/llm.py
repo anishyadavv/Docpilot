@@ -1,4 +1,4 @@
-"""Provider-agnostic LLM & embedding layer with routing, retries, and JSON validation."""
+"""Provider-agnostic LLM & embedding layer powered by LangChain Gemini + offline mock."""
 
 from __future__ import annotations
 
@@ -9,22 +9,20 @@ import re
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Literal, Protocol, TypeVar
+from typing import Any, Literal, Protocol, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
+from pydantic import BaseModel, SecretStr, ValidationError
 from tenacity import retry, retry_if_exception_type, stop_after_attempt, wait_random_exponential
 
 T = TypeVar("T", bound=BaseModel)
 ModelTier = Literal["fast", "strong"]
 
-# Approximate per-1M-token USD pricing (input, output) for cost-per-request tracking
 MODEL_PRICING_PER_1M: dict[str, tuple[float, float]] = {
     "gemini-3.5-flash-lite": (0.10, 0.40),
     "gemini-2.5-flash": (0.30, 2.50),
     "mock-fast": (0.05, 0.20),
     "mock-strong": (0.30, 1.50),
-    "anthropic.claude-3-5-haiku-20241022-v1:0": (0.80, 4.00),
-    "anthropic.claude-3-5-sonnet-20241022-v2:0": (3.00, 15.00),
 }
 
 
@@ -73,7 +71,7 @@ class TransientLLMError(RuntimeError):
 
 
 class LLMProvider(Protocol):
-    """Contract shared by GeminiProvider, BedrockProvider, and MockLLMProvider."""
+    """Contract shared by LangChain GeminiProvider and MockLLMProvider."""
 
     def generate(
         self,
@@ -150,8 +148,30 @@ def generate_structured(
     raise ValueError(f"Invalid JSON for {response_model.__name__}: {last_error}")
 
 
+def _to_lc_messages(messages: list[ChatMessage]) -> list[BaseMessage]:
+    converted: list[BaseMessage] = []
+    for msg in messages:
+        if msg.role == "system":
+            converted.append(SystemMessage(content=msg.content))
+        elif msg.role == "assistant":
+            converted.append(AIMessage(content=msg.content))
+        else:
+            converted.append(HumanMessage(content=msg.content))
+    return converted
+
+
+def _chunk_to_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            part.get("text", "") if isinstance(part, dict) else str(part) for part in content
+        )
+    return str(content or "")
+
+
 class GeminiProvider:
-    """Google Gemini adapter with model-tier routing and jittered backoff."""
+    """LangChain-backed Google Gemini adapter with model-tier routing and backoff."""
 
     def __init__(
         self,
@@ -162,17 +182,18 @@ class GeminiProvider:
     ) -> None:
         if not api_key:
             raise ValueError("GEMINI_API_KEY is required for GeminiProvider")
-        from google import genai
+        from langchain_google_genai import ChatGoogleGenerativeAI, GoogleGenerativeAIEmbeddings
 
-        self._client = genai.Client(api_key=api_key)
+        secret = SecretStr(api_key)
         self._fast_model = fast_model
         self._strong_model = strong_model
-        self._embedding_model = embedding_model
+        self._fast_llm = ChatGoogleGenerativeAI(model=fast_model, api_key=secret, retries=2)
+        self._strong_llm = ChatGoogleGenerativeAI(model=strong_model, api_key=secret, retries=2)
+        self._embeddings = GoogleGenerativeAIEmbeddings(model=embedding_model, api_key=secret)
 
-    def _split_messages(self, messages: list[ChatMessage]) -> tuple[str | None, str]:
-        sys_parts = [m.content for m in messages if m.role == "system"]
-        chat_parts = [f"{m.role.upper()}: {m.content}" for m in messages if m.role != "system"]
-        return ("\n\n".join(sys_parts) if sys_parts else None), "\n\n".join(chat_parts)
+    def _chat_model(self, model_tier: ModelTier, temperature: float, max_tokens: int):
+        base = self._fast_llm if model_tier == "fast" else self._strong_llm
+        return base.bind(temperature=temperature, max_output_tokens=max_tokens)
 
     @retry(
         retry=retry_if_exception_type(TransientLLMError),
@@ -187,21 +208,11 @@ class GeminiProvider:
         temperature: float = 0.0,
         max_tokens: int = 1024,
     ) -> LLMResponse:
-        from google.genai import types
-
-        model = self._fast_model if model_tier == "fast" else self._strong_model
-        sys_inst, contents = self._split_messages(messages)
+        model_name = self._fast_model if model_tier == "fast" else self._strong_model
+        lc_msgs = _to_lc_messages(messages)
         t0 = time.perf_counter()
         try:
-            resp = self._client.models.generate_content(
-                model=model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    temperature=temperature,
-                    max_output_tokens=max_tokens,
-                    system_instruction=sys_inst,
-                ),
-            )
+            resp = self._chat_model(model_tier, temperature, max_tokens).invoke(lc_msgs)
         except Exception as exc:
             msg = str(exc).lower()
             if any(k in msg for k in ("429", "503", "rate", "timeout", "unavailable")):
@@ -209,18 +220,19 @@ class GeminiProvider:
             raise
 
         latency_ms = round((time.perf_counter() - t0) * 1000, 2)
-        text = resp.text or ""
-        usage = getattr(resp, "usage_metadata", None)
-        in_tok = int(getattr(usage, "prompt_token_count", None) or estimate_tokens(contents))
-        out_tok = int(getattr(usage, "candidates_token_count", None) or estimate_tokens(text))
+        text = _chunk_to_text(resp.content)
+        usage = getattr(resp, "usage_metadata", None) or {}
+        prompt_text = "\n".join(m.content for m in messages)
+        in_tok = int(usage.get("input_tokens") or estimate_tokens(prompt_text))
+        out_tok = int(usage.get("output_tokens") or estimate_tokens(text))
         return LLMResponse(
             text=text,
-            model=model,
+            model=model_name,
             model_tier=model_tier,
             input_tokens=in_tok,
             output_tokens=out_tok,
             latency_ms=latency_ms,
-            cost_usd=estimate_cost_usd(model, in_tok, out_tok),
+            cost_usd=estimate_cost_usd(model_name, in_tok, out_tok),
         )
 
     def stream(
@@ -230,21 +242,11 @@ class GeminiProvider:
         temperature: float = 0.0,
         max_tokens: int = 1024,
     ) -> Iterator[str]:
-        from google.genai import types
-
-        model = self._fast_model if model_tier == "fast" else self._strong_model
-        sys_inst, contents = self._split_messages(messages)
-        for chunk in self._client.models.generate_content_stream(
-            model=model,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                temperature=temperature,
-                max_output_tokens=max_tokens,
-                system_instruction=sys_inst,
-            ),
-        ):
-            if chunk.text:
-                yield chunk.text
+        lc_msgs = _to_lc_messages(messages)
+        for chunk in self._chat_model(model_tier, temperature, max_tokens).stream(lc_msgs):
+            text = _chunk_to_text(chunk.content)
+            if text:
+                yield text
 
     @retry(
         retry=retry_if_exception_type(TransientLLMError),
@@ -256,8 +258,7 @@ class GeminiProvider:
         if not texts:
             return []
         try:
-            resp = self._client.models.embed_content(model=self._embedding_model, contents=texts)
-            return [list(e.values) for e in resp.embeddings]
+            return self._embeddings.embed_documents(texts)
         except Exception as exc:
             msg = str(exc).lower()
             if any(k in msg for k in ("429", "503", "rate", "timeout", "unavailable")):
@@ -279,10 +280,7 @@ class MockLLMProvider:
         max_tokens: int = 1024,
     ) -> LLMResponse:
         prompt = "\n".join(m.content for m in messages)
-        if self._scripted:
-            text = self._scripted.pop(0)
-        else:
-            text = self._synthesize(prompt)
+        text = self._scripted.pop(0) if self._scripted else self._synthesize(prompt)
         model = f"mock-{model_tier}"
         in_tok, out_tok = estimate_tokens(prompt), estimate_tokens(text)
         return LLMResponse(
@@ -357,33 +355,3 @@ class MockLLMProvider:
 
     def embed(self, texts: list[str]) -> list[list[float]]:
         return [deterministic_embed(t) for t in texts]
-
-
-class BedrockProvider:
-    """AWS Bedrock adapter stub documenting production parity without AWS credentials."""
-
-    def __init__(self, region: str, fast_model: str, strong_model: str) -> None:
-        self.region = region
-        self.fast_model = fast_model
-        self.strong_model = strong_model
-
-    def generate(
-        self,
-        messages: list[ChatMessage],
-        model_tier: ModelTier = "fast",
-        temperature: float = 0.0,
-        max_tokens: int = 1024,
-    ) -> LLMResponse:
-        raise RuntimeError("BedrockProvider requires AWS credentials and boto3.")
-
-    def stream(
-        self,
-        messages: list[ChatMessage],
-        model_tier: ModelTier = "strong",
-        temperature: float = 0.0,
-        max_tokens: int = 1024,
-    ) -> Iterator[str]:
-        raise RuntimeError("BedrockProvider requires AWS credentials and boto3.")
-
-    def embed(self, texts: list[str]) -> list[list[float]]:
-        raise RuntimeError("BedrockProvider requires AWS credentials and boto3.")

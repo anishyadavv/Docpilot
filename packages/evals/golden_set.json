@@ -37,9 +37,9 @@
     },
     {
       "id": "q06",
-      "question": "Where must tenant isolation be enforced and how long are traces kept?",
+      "question": "How long are raw trace payloads retained and how are retrieved chunks treated?",
       "expected_source": "security_policy.md",
-      "expected_keywords": ["SQL", "30 days"],
+      "expected_keywords": ["30 days", "untrusted"],
       "answerable": true
     },
     {
@@ -69,28 +69,6 @@
       "expected_source": null,
       "expected_keywords": [],
       "answerable": false
-    }
-  ],
-  "agent_cases": [
-    {
-      "id": "a01",
-      "question": "Query monthly_metrics SQL table for engineering LLM spend and p95 latency.",
-      "expected_tool": "read_only_sql"
-    },
-    {
-      "id": "a02",
-      "question": "Calculate 248.75 * 12 + 400 for annual projected spend.",
-      "expected_tool": "safe_calculator"
-    },
-    {
-      "id": "a03",
-      "question": "Create ticket for urgent ERR-429-BEDROCK rate limit alert.",
-      "expected_tool": "mock_ticket_api"
-    },
-    {
-      "id": "a04",
-      "question": "Search documents for the hybrid work schedule policy in Bengaluru.",
-      "expected_tool": "document_search"
     }
   ]
 }

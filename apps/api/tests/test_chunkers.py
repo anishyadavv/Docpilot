@@ -28,20 +28,14 @@ def test_all_three_chunking_strategies_and_hierarchical_parents(tmp_path: Path) 
     assert all(c.parent_text is not None for c in hier)
     assert any(len(c.parent_text or "") > len(c.text) for c in hier)
 
-    # Same document can be indexed under multiple strategies cleanly
     store = SQLiteVectorStore(tmp_path / "chunks.db")
     pipeline = IngestionPipeline(store=store, llm=MockLLMProvider())
-    r_fix = pipeline.ingest(
-        tenant_id="acme", filename="handbook.md", content=SAMPLE_MD.encode(), strategy="fixed"
-    )
+    r_fix = pipeline.ingest(filename="handbook.md", content=SAMPLE_MD.encode(), strategy="fixed")
     r_hier = pipeline.ingest(
-        tenant_id="acme",
-        filename="handbook.md",
-        content=SAMPLE_MD.encode(),
-        strategy="hierarchical",
+        filename="handbook.md", content=SAMPLE_MD.encode(), strategy="hierarchical"
     )
     assert r_fix.status == "indexed"
     assert r_hier.status == "indexed"
-    hier_stored = store.list_chunks(tenant_id="acme", strategy="hierarchical")
+    hier_stored = store.list_chunks(strategy="hierarchical")
     assert len(hier_stored) >= 1
     assert all(c.parent_text is not None for c in hier_stored)

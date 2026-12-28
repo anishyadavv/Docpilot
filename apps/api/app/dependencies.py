@@ -1,21 +1,14 @@
-"""FastAPI dependency injection wiring for local/mock/AWS providers."""
+"""FastAPI dependency injection wiring for local/mock/Gemini services."""
 
 from __future__ import annotations
 
 from functools import lru_cache
 
-from fastapi import Header
-
 from apps.api.app.config import Settings, get_settings
-from packages.agents.graph import DocPilotAgent
-from packages.agents.mcp_server import DocPilotMCPServer
-from packages.agents.tools import ToolBox
 from packages.core.cache import SemanticCache, TTLLRUCache
-from packages.core.llm import BedrockProvider, GeminiProvider, LLMProvider, MockLLMProvider
+from packages.core.llm import GeminiProvider, LLMProvider, MockLLMProvider
 from packages.core.observability import TraceStore
-from packages.core.security import validate_tenant_id
 from packages.ingestion.pipeline import IngestionPipeline
-from packages.ingestion.queue import IngestionQueue
 from packages.retrieval.hybrid import HybridRetriever
 from packages.retrieval.rag import RAGAnswer, RAGService
 from packages.retrieval.store import SQLiteVectorStore
@@ -26,12 +19,6 @@ class ServiceContainer:
         self.settings = settings
         if llm is not None:
             self.llm: LLMProvider = llm
-        elif settings.llm_provider == "bedrock":
-            self.llm = BedrockProvider(
-                region=settings.aws_region,
-                fast_model=settings.bedrock_fast_model_id,
-                strong_model=settings.bedrock_strong_model_id,
-            )
         elif settings.llm_provider == "gemini" and settings.gemini_api_key:
             self.llm = GeminiProvider(
                 api_key=settings.gemini_api_key,
@@ -42,9 +29,8 @@ class ServiceContainer:
             self.llm = MockLLMProvider()
 
         self.store = SQLiteVectorStore(settings.db_path)
-        self.queue = IngestionQueue(settings.db_path)
         self.traces = TraceStore(settings.db_path)
-        self.pipeline = IngestionPipeline(store=self.store, llm=self.llm, queue=self.queue)
+        self.pipeline = IngestionPipeline(store=self.store, llm=self.llm)
         self.retriever = HybridRetriever(store=self.store, llm=self.llm)
         self.rag = RAGService(
             retriever=self.retriever,
@@ -57,21 +43,8 @@ class ServiceContainer:
                 ttl_seconds=settings.cache_ttl_seconds,
             ),
         )
-        self.toolbox = ToolBox(db_path=settings.db_path, retriever=self.retriever)
-        self.mcp = DocPilotMCPServer(self.toolbox)
-        self.agent = DocPilotAgent(
-            llm=self.llm,
-            mcp=self.mcp,
-            traces=self.traces,
-            max_steps=settings.max_agent_steps,
-            tool_timeout_seconds=settings.tool_timeout_seconds,
-        )
 
 
 @lru_cache(maxsize=1)
 def get_container() -> ServiceContainer:
     return ServiceContainer(get_settings())
-
-
-def get_tenant_id(x_tenant_id: str | None = Header(default=None, alias="X-Tenant-Id")) -> str:
-    return validate_tenant_id(x_tenant_id or "default")

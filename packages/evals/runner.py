@@ -10,9 +10,6 @@ from pathlib import Path
 from typing import Any
 
 from apps.api.app.config import get_settings
-from packages.agents.graph import DocPilotAgent
-from packages.agents.mcp_server import DocPilotMCPServer
-from packages.agents.tools import ToolBox
 from packages.core.llm import GeminiProvider, LLMProvider, MockLLMProvider
 from packages.evals.metrics import (
     answer_relevance,
@@ -68,7 +65,6 @@ def run_eval_suite(
     provider = llm or _default_eval_provider()
     golden = json.loads(golden_set_path.read_text(encoding="utf-8"))
     rag_cases = golden["rag_cases"]
-    agent_cases = golden.get("agent_cases", [])
 
     configs: list[tuple[str, ChunkStrategy, RetrievalConfig]] = [
         (
@@ -94,8 +90,7 @@ def run_eval_suite(
     ]
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        db_path = Path(tmpdir) / "eval.db"
-        store = SQLiteVectorStore(db_path)
+        store = SQLiteVectorStore(Path(tmpdir) / "eval.db")
         pipeline = IngestionPipeline(store=store, llm=provider)
         retriever = HybridRetriever(store=store, llm=provider)
         rag = RAGService(retriever=retriever, llm=provider, min_score=0.10)
@@ -104,7 +99,6 @@ def run_eval_suite(
         for strategy in ("fixed", "semantic", "hierarchical"):
             for path in doc_files:
                 pipeline.ingest(
-                    tenant_id="eval",
                     filename=path.name,
                     content=path.read_bytes(),
                     strategy=strategy,
@@ -122,7 +116,7 @@ def run_eval_suite(
                 [],
             )
             for case in rag_cases:
-                ans = rag.answer(tenant_id="eval", question=case["question"], config=rcfg)
+                ans = rag.answer(question=case["question"], config=rcfg)
                 lats.append(ans.latency_ms)
                 retrieved_files = [rc.chunk.filename for rc in ans.retrieved_chunks]
 
@@ -155,37 +149,12 @@ def run_eval_suite(
                 )
             )
 
-        toolbox = ToolBox(db_path=db_path, retriever=retriever)
-        mcp = DocPilotMCPServer(toolbox)
-        agent = DocPilotAgent(llm=provider, mcp=mcp)
-        agent_rows: list[dict[str, Any]] = []
-        for ac in agent_cases:
-            res = agent.run(tenant_id="eval", question=ac["question"])
-            agent_rows.append(
-                {
-                    "id": ac["id"],
-                    "expected_tool": ac["expected_tool"],
-                    "tools_used": res.tools_used,
-                    "tool_match": ac["expected_tool"] in res.tools_used,
-                    "steps": res.steps_taken,
-                }
-            )
-
-    tool_acc = round(
-        sum(1 for r in agent_rows if r["tool_match"]) / max(1, len(agent_rows)),
-        4,
-    )
     return {
         "provider": type(provider).__name__,
         "configs": [asdict(r) for r in results],
-        "agent": {
-            "tool_selection_accuracy": tool_acc,
-            "cases": agent_rows,
-        },
         "golden_set_counts": {
             "answerable": sum(1 for c in rag_cases if c["answerable"]),
             "unanswerable": sum(1 for c in rag_cases if not c["answerable"]),
-            "agent_scenarios": len(agent_cases),
         },
     }
 
@@ -193,6 +162,7 @@ def run_eval_suite(
 def format_markdown_report(report: dict[str, Any]) -> str:
     lines = [
         "# DocPilot Evaluation Report (4 Configurations)",
+        f"Provider: `{report.get('provider', 'unknown')}`",
         "",
         (
             "| Configuration | Strategy | Mode | Rerank | Recall@5 | MRR | nDCG@5 | "
@@ -207,11 +177,6 @@ def format_markdown_report(report: dict[str, Any]) -> str:
             f"{c['faithfulness']:.3f} | {c['answer_relevance']:.3f} | "
             f"{c['refusal_accuracy']:.3f} | {c['avg_latency_ms']:.2f} |"
         )
-    if "provider" in report:
-        lines.insert(1, f"Provider: `{report['provider']}`")
-    if "agent" in report:
-        acc = report["agent"]["tool_selection_accuracy"]
-        lines.extend(["", f"**Agent Tool-Selection Accuracy:** {acc:.1%}"])
     return "\n".join(lines)
 
 
@@ -220,7 +185,7 @@ def _mean(vals: list[float]) -> float:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Run DocPilot 4-config & agent evaluation.")
+    parser = argparse.ArgumentParser(description="Run DocPilot 4-config RAG evaluation.")
     parser.add_argument("--mock", action="store_true", help="Force offline MockLLMProvider")
     cli_args = parser.parse_args()
     chosen = MockLLMProvider() if cli_args.mock else None

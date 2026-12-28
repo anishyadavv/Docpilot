@@ -1,4 +1,4 @@
-"""Exact TTL-LRU cache and tenant-scoped semantic similarity cache."""
+"""Exact TTL-LRU cache and semantic similarity cache for RAG answers."""
 
 from __future__ import annotations
 
@@ -58,14 +58,13 @@ class TTLLRUCache(Generic[T]):
 
 @dataclass
 class _SemanticEntry(Generic[T]):
-    tenant_id: str
     embedding: list[float]
     value: T
     expires_at: float
 
 
 class SemanticCache(Generic[T]):
-    """Tenant-isolated semantic cache using cosine similarity threshold."""
+    """Semantic similarity cache returning prior answers for paraphrased queries."""
 
     def __init__(
         self,
@@ -78,24 +77,21 @@ class SemanticCache(Generic[T]):
         self.max_entries = max_entries
         self._entries: list[_SemanticEntry[T]] = []
 
-    def lookup(self, tenant_id: str, query_embedding: list[float]) -> tuple[T, float] | None:
+    def lookup(self, query_embedding: list[float]) -> tuple[T, float] | None:
         now = time.monotonic()
         self._entries = [e for e in self._entries if e.expires_at > now]
         best_entry: _SemanticEntry[T] | None = None
         best_sim = -1.0
         for entry in self._entries:
-            if entry.tenant_id != tenant_id:
-                continue
             sim = cosine_similarity(query_embedding, entry.embedding)
             if sim >= self.similarity_threshold and sim > best_sim:
                 best_sim = sim
                 best_entry = entry
         return (best_entry.value, round(best_sim, 4)) if best_entry else None
 
-    def store(self, tenant_id: str, query_embedding: list[float], value: T) -> None:
+    def store(self, query_embedding: list[float], value: T) -> None:
         self._entries.append(
             _SemanticEntry(
-                tenant_id=tenant_id,
                 embedding=query_embedding,
                 value=value,
                 expires_at=time.monotonic() + self.ttl_seconds,
@@ -105,6 +101,6 @@ class SemanticCache(Generic[T]):
             self._entries.pop(0)
 
 
-def make_exact_cache_key(tenant_id: str, query: str, scope: str = "rag") -> str:
+def make_exact_cache_key(query: str, scope: str = "rag") -> str:
     normalized = " ".join(query.lower().strip().split())
-    return hashlib.sha256(f"{tenant_id}:{scope}:{normalized}".encode()).hexdigest()
+    return hashlib.sha256(f"{scope}:{normalized}".encode()).hexdigest()

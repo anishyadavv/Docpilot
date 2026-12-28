@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>DocPilot — Local RAG &amp; MCP Agent Console</title>
+  <title>DocPilot — Hybrid RAG Console</title>
   <style>
     :root {
       --bg: #0b1020; --panel: #121933; --border: #253059;
@@ -33,11 +33,8 @@
 </head>
 <body>
   <header>
-    <h1>DocPilot <span style="font-size:12px;color:var(--muted);font-weight:400;">Zero-AWS Console</span></h1>
+    <h1>DocPilot <span style="font-size:12px;color:var(--muted);font-weight:400;">Hybrid RAG Console</span></h1>
     <div class="controls">
-      <label style="font-size:12px;color:var(--muted);">Tenant:
-        <input id="tenant" value="default" style="width:100px;" />
-      </label>
       <select id="mode">
         <option value="hybrid">Hybrid (BM25 + Vector)</option>
         <option value="vector">Vector Only</option>
@@ -50,16 +47,11 @@
 
   <main>
     <section class="card">
-      <div style="display:flex;justify-content:space-between;align-items:center;">
-        <strong>Ask Documents (SSE Stream) or Run Agent</strong>
-        <label style="font-size:12px;color:var(--muted);">
-          <input type="checkbox" id="agentMode" /> Agent Mode (MCP Tools)
-        </label>
-      </div>
+      <strong>Ask Documents (SSE Streaming with Citations)</strong>
       <div id="chat" class="chat-box"></div>
       <form onsubmit="sendQuery(event)" style="display:flex;gap:8px;">
-        <input id="question" placeholder="Ask about Earned Leave, ERR-429-BEDROCK, SQL spend, or create ticket..." style="flex:1;" required />
-        <button type="submit">Send</button>
+        <input id="question" placeholder="Ask about Earned Leave, ERR-429-BEDROCK, or your uploaded docs..." style="flex:1;" required />
+        <button type="submit">Ask</button>
       </form>
       <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
         <input type="file" id="uploadFile" accept=".md,.txt,.docx,.pdf" />
@@ -75,14 +67,14 @@
 
     <aside style="display:flex;flex-direction:column;gap:16px;">
       <div class="card">
-        <strong>Citations &amp; Agent Trajectory</strong>
+        <strong>Retrieved Citations</strong>
         <div id="sidePanel" style="display:flex;flex-direction:column;gap:8px;font-size:12px;color:var(--muted);">
-          Ask a question to inspect retrieved citations or agent tool steps.
+          Ask a question to inspect retrieved source chunks and scores.
         </div>
       </div>
       <div class="card">
         <strong>Observability &amp; Cost Metrics</strong>
-        <div id="metricsBox" style="font-size:12px;color:var(--muted);">Click "Refresh Metrics" to view trace summary.</div>
+        <div id="metricsBox" style="font-size:12px;color:var(--muted);">Click "Refresh Metrics" to view latency and cost stats.</div>
       </div>
       <div class="card">
         <strong>Eval Comparison Table</strong>
@@ -94,18 +86,11 @@
   <script>
     const chat = document.getElementById('chat');
     const side = document.getElementById('sidePanel');
-    function tenant() { return document.getElementById('tenant').value || 'default'; }
 
-    function addMsg(role, text, meta = '') {
+    function addMsg(role, text) {
       const div = document.createElement('div');
       div.className = 'msg ' + role;
       div.textContent = text;
-      if (meta) {
-        const m = document.createElement('div');
-        m.className = 'meta';
-        m.textContent = meta;
-        div.appendChild(m);
-      }
       chat.appendChild(div);
       chat.scrollTop = chat.scrollHeight;
       return div;
@@ -119,25 +104,10 @@
       qInput.value = '';
       addMsg('user', q);
 
-      if (document.getElementById('agentMode').checked) {
-        const res = await fetch('/v1/agent', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': tenant() },
-          body: JSON.stringify({ question: q })
-        });
-        const data = await res.json();
-        addMsg('bot', data.answer, `intent=${data.intent} | steps=${data.steps_taken} | cost=$${data.cost_usd} | ${data.latency_ms}ms`);
-        side.innerHTML = data.trajectory.map(s =>
-          `<div class="citation"><strong>Step ${s.step}: ${s.node}</strong>${s.tool ? ' (' + s.tool + ')' : ''}<br/>${s.observation || s.status}</div>`
-        ).join('');
-        loadMetrics();
-        return;
-      }
-
       const botDiv = addMsg('bot', '...');
       const res = await fetch('/v1/ask/stream', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-Tenant-Id': tenant() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: q, mode: document.getElementById('mode').value })
       });
       const reader = res.body.getReader();
@@ -181,17 +151,15 @@
       const fd = new FormData();
       fd.append('file', f);
       fd.append('strategy', document.getElementById('strategy').value);
-      const res = await fetch('/v1/documents/upload', {
-        method: 'POST',
-        headers: { 'X-Tenant-Id': tenant() },
-        body: fd
-      });
+      const res = await fetch('/v1/documents/upload', { method: 'POST', body: fd });
       const d = await res.json();
-      document.getElementById('uploadStatus').textContent = `${d.status}: ${d.chunk_count} chunks (v${d.version})`;
+      document.getElementById('uploadStatus').textContent = res.ok
+        ? `${d.status}: ${d.chunk_count} chunks (v${d.version})`
+        : (d.detail || 'Upload failed');
     }
 
     async function loadMetrics() {
-      const res = await fetch('/v1/metrics', { headers: { 'X-Tenant-Id': tenant() } });
+      const res = await fetch('/v1/metrics');
       const data = await res.json();
       const s = data.summary;
       document.getElementById('metricsBox').innerHTML =
@@ -208,7 +176,7 @@
       ).join('');
       document.getElementById('evalBox').innerHTML =
         `<table><tr><th>Config</th><th>R@5</th><th>MRR</th><th>Faith</th><th>Refusal</th></tr>${rows}</table>` +
-        `<div style="margin-top:6px;">Provider: <b>${data.provider || 'unknown'}</b> | Agent Tool Accuracy: <b>${(data.agent.tool_selection_accuracy * 100).toFixed(1)}%</b></div>`;
+        `<div style="margin-top:6px;">Provider: <b>${data.provider || 'unknown'}</b></div>`;
     }
   </script>
 </body>

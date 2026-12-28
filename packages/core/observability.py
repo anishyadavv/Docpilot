@@ -1,4 +1,4 @@
-"""Observability: SQLite trace log and p50/p95 latency & cost-per-request metrics."""
+"""Lightweight SQLite trace log for p50/p95 latency, cache hits, and token cost."""
 
 from __future__ import annotations
 
@@ -17,11 +17,9 @@ from packages.core.security import redact_pii
 @dataclass
 class TraceEvent:
     trace_id: str
-    tenant_id: str
     endpoint: str
     query: str
     model: str
-    route: str
     cache_hit: str
     input_tokens: int
     output_tokens: int
@@ -33,8 +31,6 @@ class TraceEvent:
 
 
 class TraceStore:
-    """Local substitute for Langfuse traces + CloudWatch latency/cost metrics."""
-
     def __init__(self, db_path: Path) -> None:
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
@@ -51,11 +47,9 @@ class TraceStore:
                 """
                 CREATE TABLE IF NOT EXISTS traces (
                     trace_id TEXT PRIMARY KEY,
-                    tenant_id TEXT NOT NULL,
                     endpoint TEXT NOT NULL,
                     query TEXT NOT NULL,
                     model TEXT NOT NULL,
-                    route TEXT NOT NULL,
                     cache_hit TEXT NOT NULL,
                     input_tokens INTEGER NOT NULL,
                     output_tokens INTEGER NOT NULL,
@@ -67,66 +61,46 @@ class TraceStore:
                 )
                 """
             )
-            conn.execute(
-                "CREATE INDEX IF NOT EXISTS idx_traces_tenant ON traces(tenant_id, created_at)"
-            )
 
     def record(self, event: TraceEvent) -> None:
-        safe_query = redact_pii(event.query)
-        safe_meta = redact_pii(json.dumps(event.metadata))
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT INTO traces (
-                    trace_id, tenant_id, endpoint, query, model, route, cache_hit,
-                    input_tokens, output_tokens, cost_usd, latency_ms, status,
-                    metadata_json, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    trace_id, endpoint, query, model, cache_hit,
+                    input_tokens, output_tokens, cost_usd, latency_ms,
+                    status, metadata_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event.trace_id or f"tr-{uuid.uuid4().hex[:12]}",
-                    event.tenant_id,
                     event.endpoint,
-                    safe_query,
+                    redact_pii(event.query),
                     event.model,
-                    event.route,
                     event.cache_hit,
                     event.input_tokens,
                     event.output_tokens,
                     event.cost_usd,
                     event.latency_ms,
                     event.status,
-                    safe_meta,
+                    redact_pii(json.dumps(event.metadata)),
                     event.created_at,
                 ),
             )
 
-    def recent(self, tenant_id: str | None = None, limit: int = 25) -> list[dict[str, Any]]:
+    def recent(self, limit: int = 25) -> list[dict[str, Any]]:
         with self._connect() as conn:
-            if tenant_id:
-                rows = conn.execute(
-                    "SELECT * FROM traces WHERE tenant_id = ? ORDER BY created_at DESC LIMIT ?",
-                    (tenant_id, limit),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT * FROM traces ORDER BY created_at DESC LIMIT ?",
-                    (limit,),
-                ).fetchall()
+            rows = conn.execute(
+                "SELECT * FROM traces ORDER BY created_at DESC LIMIT ?",
+                (limit,),
+            ).fetchall()
         return [{**dict(r), "metadata": json.loads(r["metadata_json"])} for r in rows]
 
-    def summary(self, tenant_id: str | None = None) -> dict[str, Any]:
+    def summary(self) -> dict[str, Any]:
         with self._connect() as conn:
-            if tenant_id:
-                rows = conn.execute(
-                    "SELECT latency_ms, cost_usd, cache_hit, status FROM traces "
-                    "WHERE tenant_id = ?",
-                    (tenant_id,),
-                ).fetchall()
-            else:
-                rows = conn.execute(
-                    "SELECT latency_ms, cost_usd, cache_hit, status FROM traces"
-                ).fetchall()
+            rows = conn.execute(
+                "SELECT latency_ms, cost_usd, cache_hit, status FROM traces"
+            ).fetchall()
 
         if not rows:
             return {

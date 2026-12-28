@@ -1,13 +1,16 @@
-"""Hybrid retrieval: vector cosine + BM25 + RRF + reranking + query rewriting."""
+"""LangChain BaseRetriever implementing BM25 + vector cosine + RRF + reranking."""
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
-from typing import Literal
+from dataclasses import dataclass
+from typing import Any, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from langchain_core.callbacks import CallbackManagerForRetrieverRun
+from langchain_core.documents import Document
+from langchain_core.retrievers import BaseRetriever
+from pydantic import BaseModel, ConfigDict, Field
 
 from packages.core.llm import ChatMessage, LLMProvider, generate_structured
 from packages.ingestion.chunkers import ChunkStrategy
@@ -23,8 +26,6 @@ class RetrievedChunk:
     score: float
     vector_score: float
     bm25_score: float
-    rerank_score: float = 0.0
-    rank_sources: dict[str, int] = field(default_factory=dict)
 
 
 @dataclass
@@ -42,7 +43,7 @@ class _RewrittenQuery(BaseModel):
 
 
 def reciprocal_rank_fusion(ranked_lists: list[list[str]], k: int = 60) -> dict[str, float]:
-    """Merge ranked ID lists using RRF: sum(1 / (k + rank))."""
+    """Merge ranked chunk ID lists with Reciprocal Rank Fusion: sum(1 / (k + rank))."""
     scores: dict[str, float] = {}
     for ranking in ranked_lists:
         for rank_idx, item_id in enumerate(ranking, start=1):
@@ -59,12 +60,52 @@ def _cosine_all(query_vec: list[float], chunks: list[StoredChunk]) -> list[float
     return [float(x) for x in ((mat @ q) / denom)]
 
 
-class HybridRetriever:
-    """Tenant-isolated hybrid retriever combining BM25, dense vectors, RRF, and reranking."""
+class HybridRetriever(BaseRetriever):
+    """LangChain BaseRetriever combining BM25, dense vectors, RRF, and reranking."""
 
-    def __init__(self, store: SQLiteVectorStore, llm: LLMProvider) -> None:
-        self.store = store
-        self.llm = llm
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    store: Any
+    llm: Any
+    default_config: RetrievalConfig = Field(default_factory=RetrievalConfig)
+
+    def __init__(
+        self,
+        store: SQLiteVectorStore,
+        llm: LLMProvider,
+        default_config: RetrievalConfig | None = None,
+    ) -> None:
+        super().__init__(
+            store=store,
+            llm=llm,
+            default_config=default_config or RetrievalConfig(),
+        )
+
+    def _get_relevant_documents(
+        self,
+        query: str,
+        *,
+        run_manager: CallbackManagerForRetrieverRun,
+    ) -> list[Document]:
+        _, hits = self.retrieve(query=query, config=self.default_config)
+        return [self.to_langchain_document(hit) for hit in hits]
+
+    @staticmethod
+    def to_langchain_document(hit: RetrievedChunk) -> Document:
+        return Document(
+            page_content=hit.chunk.parent_text or hit.chunk.text,
+            metadata={
+                "chunk_id": hit.chunk.chunk_id,
+                "doc_id": hit.chunk.doc_id,
+                "filename": hit.chunk.filename,
+                "section": hit.chunk.section,
+                "strategy": hit.chunk.strategy,
+                "score": hit.score,
+                "vector_score": hit.vector_score,
+                "bm25_score": hit.bm25_score,
+                "excerpt": hit.chunk.text[:180],
+            },
+        )
 
     def rewrite_query(self, query: str, history: list[dict[str, str]] | None = None) -> str:
         """Use the fast model tier to turn follow-ups into standalone search queries."""
@@ -95,15 +136,14 @@ class HybridRetriever:
     def retrieve(
         self,
         *,
-        tenant_id: str,
         query: str,
         config: RetrievalConfig | None = None,
         history: list[dict[str, str]] | None = None,
     ) -> tuple[str, list[RetrievedChunk]]:
-        cfg = config or RetrievalConfig()
+        cfg = config or self.default_config
         effective_query = self.rewrite_query(query, history) if cfg.use_query_rewrite else query
 
-        chunks = self.store.list_chunks(tenant_id=tenant_id, strategy=cfg.strategy)
+        chunks = self.store.list_chunks(strategy=cfg.strategy)
         if not chunks:
             return effective_query, []
 
@@ -130,18 +170,12 @@ class HybridRetriever:
             fused = reciprocal_rank_fusion([vec_ranked[:25], bm25_ranked[:25]], k=cfg.rrf_k)
             scored = sorted(fused.items(), key=lambda kv: kv[1], reverse=True)
 
-        vec_pos = {cid: i + 1 for i, cid in enumerate(vec_ranked)}
-        bm25_pos = {cid: i + 1 for i, cid in enumerate(bm25_ranked)}
         candidates = [
             RetrievedChunk(
                 chunk=by_id[cid],
                 score=round(base_score, 6),
                 vector_score=round(vec_map[cid], 6),
                 bm25_score=round(bm25_map[cid], 6),
-                rank_sources={
-                    "vector_rank": vec_pos.get(cid, 999),
-                    "bm25_rank": bm25_pos.get(cid, 999),
-                },
             )
             for cid, base_score in scored[: max(cfg.top_k * 3, 12)]
         ]
@@ -152,7 +186,7 @@ class HybridRetriever:
 
     @staticmethod
     def _rerank(query: str, candidates: list[RetrievedChunk]) -> list[RetrievedChunk]:
-        """Second-stage reranker combining term coverage, exact codes, vector, and BM25."""
+        """Score candidates using term coverage, exact codes, vector cosine, and BM25."""
         q_tokens = set(tokenize(query))
         exact_codes = set(re.findall(r"\b[A-Z]{2,}-\d+(?:-[A-Z0-9]+)*\b", query))
         max_bm25 = max((c.bm25_score for c in candidates), default=1.0) or 1.0
@@ -163,13 +197,12 @@ class HybridRetriever:
             coverage = len(q_tokens & h_tokens) / max(1, len(q_tokens))
             exact_bonus = 0.25 if any(code in haystack for code in exact_codes) else 0.0
             norm_bm25 = item.bm25_score / max_bm25
-            item.rerank_score = round(
+            item.score = round(
                 0.45 * coverage
                 + 0.25 * max(0.0, item.vector_score)
                 + 0.20 * norm_bm25
                 + exact_bonus,
                 6,
             )
-            item.score = item.rerank_score
 
-        return sorted(candidates, key=lambda c: c.rerank_score, reverse=True)
+        return sorted(candidates, key=lambda c: c.score, reverse=True)
