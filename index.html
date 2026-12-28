@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DocPilot</title>
+<style>
+body{max-width:680px;margin:8vh auto;padding:1rem;font:17px/1.6 system-ui;color:#183748;background:#f5f8fa}
+form,article{background:white;padding:20px;border-radius:12px;margin:16px 0}
+button,input{font:inherit;max-width:100%;box-sizing:border-box}
+button{background:#08665e;color:white;border:0;padding:8px 18px;border-radius:8px;cursor:pointer}
+input[type=text]{width:100%;padding:10px;margin:12px 0}
+section,p{white-space:pre-wrap;overflow-wrap:anywhere}
+</style>
+<h1>DocPilot</h1>
+<p>Upload a document and ask a question. Files stay in memory until restart. With a Gemini key, your question and matching passages go to Gemini.</p>
+<form id="upload"><input type="file" name="file" required accept=".txt,.md,.docx,.pdf"> <button>Upload</button></form>
+<p id="files"></p>
+<form id="ask"><label>Question<input type="text" name="question" required></label><button>Ask</button></form>
+<section aria-live="polite"></section>
+<script>
+const output = document.querySelector('section')
+for (const form of document.forms) {
+  form.onsubmit = async event => {
+    event.preventDefault()
+    output.textContent = 'Working…'
+    const data = new FormData(form)
+    const options = form.id === 'upload' ? {body:data} :
+      {headers:{'Content-Type':'application/json'}, body:JSON.stringify({question:data.get('question')})}
+    try {
+      const response = await fetch('/'+form.id, {method:'POST', ...options})
+      const result = await response.json()
+      if (!response.ok) throw Error(result.detail)
+      if (result.files) document.querySelector('#files').textContent = result.files.join(', ')
+      output.textContent = result.answer || 'Uploaded.'
+      for (const [source, text] of result.passages || []) {
+        const card = document.createElement('article')
+        card.textContent = source+'\n'+text
+        output.append(card)
+      }
+    } catch (error) { output.textContent = error.message }
+  }
+}
+</script>
+</html>

@@ -19,5 +19,5 @@ jobs:
         run: uv run ruff check .
       - name: Run unit and integration tests
         run: uv run pytest -v
-      - name: Run 4-configuration smoke evaluation
-        run: uv run python -m packages.evals.runner --mock
+      - name: Run retrieval evaluation
+        run: uv run python evaluate.py
